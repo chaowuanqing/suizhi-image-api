@@ -36,6 +36,17 @@ function decodeEntities(s) {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
+// 带超时的 fetch：外部站点连不上时快速失败，别把整个函数拖死
+async function fetchT(url, opts = {}, ms = 8000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sauceNao(buf, key) {
   if (!key) return [];
   const fd = new FormData();
@@ -43,7 +54,7 @@ async function sauceNao(buf, key) {
   fd.append('db', '999');
   fd.append('output_type', '2');
   fd.append('api_key', key);
-  const r = await fetch('https://saucenao.com/search.php', { method: 'POST', body: fd });
+  const r = await fetchT('https://saucenao.com/search.php', { method: 'POST', body: fd }, 12000);
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
   if (j.header && j.header.status < 0) throw new Error(j.header.message || 'saucenao error');
@@ -67,7 +78,7 @@ async function sauceNao(buf, key) {
 async function iqdb(buf) {
   const fd = new FormData();
   fd.append('file', new Blob([buf]), 'image.jpg');
-  const r = await fetch('https://iqdb.org/', { method: 'POST', body: fd });
+  const r = await fetchT('https://iqdb.org/', { method: 'POST', body: fd }, 6000);
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const html = await r.text();
   if (/No relevant matches|no matches found/i.test(html)) return [];
@@ -108,11 +119,11 @@ async function visionIdentify(buf) {
       },
     ],
   };
-  const r = await fetch(base.replace(/\/$/, '') + '/chat/completions', {
+  const r = await fetchT(base.replace(/\/$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify(body),
-  });
+  }, 22000);
   const txt = await r.text();
   if (!r.ok) throw new Error('视觉模型 HTTP ' + r.status + ' ' + txt.slice(0, 120));
   const j = JSON.parse(txt);
