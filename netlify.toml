@@ -2,9 +2,15 @@
   publish = "public"
   functions = "netlify/functions"
 
-# 让 /api/identify 也能用（前端填地址时两种写法都行）
+# 让 /api/identify（含结尾斜杠）都能用；前端会自动拼 /?mode=auto
 [[redirects]]
   from = "/api/identify"
+  to = "/.netlify/functions/identify"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/identify/*"
   to = "/.netlify/functions/identify"
   status = 200
   force = true
