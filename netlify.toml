@@ -1,0 +1,15 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+# 让 /api/identify 也能用（前端填地址时两种写法都行）
+[[redirects]]
+  from = "/api/identify"
+  to = "/.netlify/functions/identify"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/"
+  to = "/index.html"
+  status = 200
