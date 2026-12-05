@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>穗织工坊 · 识图中转</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0a0e13; color: #e6edf3; font: 15px/1.7 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    main { max-width: 640px; padding: 32px 24px; text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 12px; }
+    p { color: #8b9bb0; margin: 6px 0; }
+    code { background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 4px; color: #a4d007; }
+    .ok { display: inline-block; margin-top: 18px; padding: 6px 14px; border-radius: 999px; background: rgba(164,208,7,.12); color: #a4d007; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>穗织工坊 · 识图中转</h1>
+    <p>这是一个给「穗织工坊」识图功能用的中转服务，没有网页界面。</p>
+    <p>接口：<code>POST /api/identify?mode=auto</code>，body 是图片二进制。</p>
+    <p>用法：在穗织工坊网页 →「识图」→ 把本页地址 + <code>/api/identify</code> 填进去。</p>
+    <div class="ok">服务运行中</div>
+  </main>
+</body>
+</html>
