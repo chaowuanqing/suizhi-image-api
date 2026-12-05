@@ -1,0 +1,9 @@
+{
+  "name": "suizhi-image-api",
+  "private": true,
+  "version": "1.0.0",
+  "description": "穗织工坊 · 识图中转（Vercel 函数）",
+  "engines": {
+    "node": ">=18"
+  }
+}
