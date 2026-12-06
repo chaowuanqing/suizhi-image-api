@@ -314,8 +314,33 @@ exports.handler = async (event) => {
           const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg');
           const r = await fetchText('https://ascii2d.net/search/file', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, T.ascii2d);
           report.ascii2d = { status: r.status, ms: Date.now() - t0, len: r.text.length, url: r.url };
-          raw.ascii2d = r.text.slice(0, 1200);
+          raw.ascii2d = r.text.slice(0, 300);
         } catch (e) { report.ascii2d = { err: e.message, ms: Date.now() - t0 }; }
+      })(),
+      (async () => {
+        const t0 = Date.now();
+        try {
+          const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg');
+          fd.append('db', '999');
+          const r = await fetchText('https://saucenao.com/search.php', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, 12000);
+          report.saucenao_nokey = { status: r.status, ms: Date.now() - t0, len: r.text.length, sim: (r.text.match(/similarity.sim/g) || []).length };
+          raw.saucenao = r.text.slice(0, 800);
+        } catch (e) { report.saucenao_nokey = { err: e.message, ms: Date.now() - t0 }; }
+      })(),
+      (async () => {
+        const t0 = Date.now();
+        try {
+          const r = await fetchText('https://danbooru.donmai.us/posts.json?tags=green_hair+twintails+red_eyes&limit=3', { headers: { 'User-Agent': UA } }, 8000);
+          report.danbooru = { status: r.status, ms: Date.now() - t0, len: r.text.length };
+        } catch (e) { report.danbooru = { err: e.message, ms: Date.now() - t0 }; }
+      })(),
+      (async () => {
+        const t0 = Date.now();
+        try {
+          const fd = new FormData(); fd.append('image', new Blob([buf]), 'image.jpg');
+          const r = await fetchText('https://api.trace.moe/search?anilistInfo', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, 8000);
+          report.tracemoe = { status: r.status, ms: Date.now() - t0, len: r.text.length };
+        } catch (e) { report.tracemoe = { err: e.message, ms: Date.now() - t0 }; }
       })(),
     ]);
     return out(200, { report, raw });
