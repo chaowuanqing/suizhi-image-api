@@ -98,17 +98,28 @@ function parseSauceHtml(html) {
   for (const c of chunks) {
     const sim = Number((c.match(/resultsimilarityinfo">\s*([\d.]+)%/) || [])[1] || 0);
     if (!sim || sim < MIN_SIM) continue;
-    const title = stripTags((c.match(/resulttitle"><strong>([\s\S]{0,300}?)<\/strong>/) || [])[1] || '');
+
+    // 命中哪个库：<img title="Index #35: Twitter - xxxx.jpg">
+    const dbName = ((c.match(/title="Index #\d+:\s*([^-"]+?)\s*-/) || [])[1] || '').trim();
+    let title = stripTags((c.match(/resulttitle"><strong>([\s\S]{0,300}?)<\/strong>/) || [])[1] || '');
     const creator = stripTags((c.match(/Creator\(s\):<\/strong>([\s\S]{0,140}?)<br/) || [])[1] || '');
     const ext = (c.match(/href="(https?:\/\/(?!saucenao\.com)[^"]+)"/) || [])[1];
     const thumb = (c.match(/data-src2="([^"]+)"/) || c.match(/data-src="([^"]+)"/) || [])[1];
+
+    // Twitter 的标题是一串时间戳，没意义，换成「库名 + 原图」
+    if (!title || /^\d{4}-\d{2}-\d{2}T/.test(title) || title.length < 3) {
+      title = (dbName ? dbName + ' 原图' : 'SauceNAO 命中');
+    }
+    let host = '';
+    try { host = ext ? new URL(ext).hostname.replace(/^www\./, '') : ''; } catch { host = ''; }
+
     list.push({
       similarity: sim,
-      title: (title || creator || 'SauceNAO 命中').slice(0, 120),
-      source: ['SauceNAO', creator].filter(Boolean).join(' · ').slice(0, 120),
+      title: title.slice(0, 120),
+      source: ['SauceNAO', dbName, creator].filter(Boolean).join(' · ').slice(0, 120),
       url: ext || 'https://saucenao.com/',
       thumb,
-      index: 'saucenao',
+      index: host || 'saucenao',
     });
     if (list.length >= 8) break;
   }
