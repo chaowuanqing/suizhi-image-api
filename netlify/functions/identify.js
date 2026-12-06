@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 穗织工坊 · 识图中转（Netlify Function）v3
  *
  * 上一版的问题：**只有视觉模型在干活**。
@@ -40,10 +40,9 @@ const DEFAULT_MODELS = 'glm-4v-plus,glm-4v-flash';
 
 const VISION_PROMPT = [
   '这是日本 galgame / 视觉小说相关的美术图（可能是官图、同人图、二创或修图）。',
-  '只输出三行，不要解释、不要编号、不要加引号：',
-  '作品名（认不出写 不确定）',
-  '角色名（认不出写 未知）',
-  '一句话外观特征（发色/发型/瞳色/制服，帮助人判断）',
+  '只输出一个 JSON 对象，不要代码块、不要解释、不要多余文字：',
+  '{"work":"出自哪部作品（原名或常用中文名，认不出就空字符串）","character":"角色名（认不出就空字符串）","look":"一句话外观特征：发色/发型/瞳色/制服"}',
+  '注意：确实认不出就把 work 和 character 留空，不要编造。',
 ].join('\n');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -161,8 +160,32 @@ function tidy(line) {
 }
 
 function parseVision(raw) {
-  const text = String(raw || '').trim();
+  let text = String(raw || '').trim();
   if (!text) return null;
+
+  // 优先按 JSON 解析（提示词就是让它输出 JSON）
+  const jsonText = text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  const brace = jsonText.match(/\{[\s\S]*\}/);
+  if (brace) {
+    try {
+      const o = JSON.parse(brace[0]);
+      const work = tidy(String(o.work || ''));
+      const character = tidy(String(o.character || ''));
+      const look = tidy(String(o.look || ''));
+      if ((work || character) && !/不确定|认不出|未知|unknown？?/i.test(work + character)) {
+        return {
+          work,
+          character: character === work ? '' : character,
+          look,
+          text: [work, character ? '角色：' + character : '', look ? '特征：' + look : ''].filter(Boolean).join('\n'),
+        };
+      }
+      if (look) return { work: '', character: '', look, text: '特征：' + look, unknown: true };
+      return null;
+    } catch {
+      // 落到下面的逐行解析
+    }
+  }
 
   let work = '';
   let character = '';
