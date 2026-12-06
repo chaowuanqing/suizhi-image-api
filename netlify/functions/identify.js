@@ -324,7 +324,7 @@ exports.handler = async (event) => {
           fd.append('db', '999');
           const r = await fetchText('https://saucenao.com/search.php', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, 12000);
           report.saucenao_nokey = { status: r.status, ms: Date.now() - t0, len: r.text.length, sim: (r.text.match(/similarity.sim/g) || []).length };
-          raw.saucenao = r.text.slice(0, 800);
+          raw.saucenao = r.text.slice(0, 24000);
         } catch (e) { report.saucenao_nokey = { err: e.message, ms: Date.now() - t0 }; }
       })(),
       (async () => {
