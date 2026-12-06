@@ -1,15 +1,20 @@
-﻿/**
- * 穗织工坊 · 识图中转（Netlify Function）v2
+/**
+ * 穗织工坊 · 识图中转（Netlify Function）v3
  *
- * 目标：用户上传一张 galgame 截图 / 同人图，尽量认出来。
+ * 上一版的问题：**只有视觉模型在干活**。
+ *   - SauceNAO 必须配 key 才走（没 key 直接跳过）；
+ *   - IQDB 要 10~17 秒才吐完 body，5 秒超时把它掐死；
+ *   - ascii2d 被 Cloudflare 拦（403 challenge）。
+ * 结果就是「认不出」= 模型没认出来 → 一切全靠模型猜。
  *
- * 顺序（全部并行，总耗时 ≈ 最慢那条腿）：
- *   ① SauceNAO（有 key 时最准，能直接给 Pixiv/DLsite 原图链接）
- *   ② IQDB（免 key；以前 5 秒就掐了，其实它要 10~17 秒才吐完 body → 现在给 12 秒）
- *   ③ ascii2d（免 key；二次元图反查的另一个主力，之前没接）
- *   ④ 视觉模型（glm-4v-plus）—— 反查全空时兜底，同时给「角色/画风」的线索
+ * 这一版（v3）实测发现：**SauceNAO 网页版不带 key 也能查**（POST 图片到 search.php，返回 HTML），
+ * 从 Netlify 机房 0.5~2 秒就回来。于是改成：
+ *   ① SauceNAO 网页反查（免 key，主力）
+ *   ② 视觉模型（glm-4v-plus → glm-4v-flash）并行，作为二次确认 / 给角色特征
+ * 两条腿并行，总耗时约 2~4 秒；IQDB / ascii2d 都去掉（一个超时、一个被 Cloudflare 挡）。
  *
- * 调试： POST /api/identify?debug=1  会返回各源的状态/耗时/HTML 片段，方便改解析。
+ * 请求：POST /api/identify?mode=auto|search|vision   body = 图片二进制
+ * 调试：POST /api/identify?debug=1  返回各源状态与 HTML 片段
  */
 
 const CORS = {
@@ -25,12 +30,10 @@ const out = (statusCode, obj) => ({
 });
 
 const T = {
-  sauce: 9000,
-  iqdb: 13000,
-  ascii2d: 13000,
+  sauceHtml: 12000,
+  sauceJson: 9000,
   visionTotal: 10000,
   visionEach: 8000,
-  budget: 16000,
 };
 
 const DEFAULT_MODELS = 'glm-4v-plus,glm-4v-flash';
@@ -45,11 +48,18 @@ const VISION_PROMPT = [
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+/** 低于这个相似度就别当「命中」了（SauceNAO 认到同图通常 80%+） */
+const MIN_SIM = 62;
+
 function decodeEntities(s) {
   return String(s || '')
     .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+function stripTags(s) {
+  return decodeEntities(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
 /** 带超时的 fetch，**连 body 一起**限时 */
@@ -66,14 +76,54 @@ async function fetchText(url, opts = {}, ms = 8000) {
 }
 
 // ---------------- SauceNAO ----------------
-async function sauceNao(buf, key) {
-  if (!key) return [];
+
+/** 网页版反查（免 key）：POST 图片 → HTML 结果页 */
+async function sauceNaoHtml(buf) {
+  const fd = new FormData();
+  fd.append('file', new Blob([buf]), 'image.jpg');
+  fd.append('db', '999');
+  const r = await fetchText('https://saucenao.com/search.php', {
+    method: 'POST',
+    body: fd,
+    headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+  }, T.sauceHtml);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (/Too many searches|rate limit|被禁止|Access Denied/i.test(r.text)) throw new Error('被 SauceNAO 限速了，过一会儿再试');
+  if (/No results found|couldn't find any results|Insufficient image data/i.test(r.text)) return [];
+  return parseSauceHtml(r.text);
+}
+
+function parseSauceHtml(html) {
+  const list = [];
+  const chunks = html.split('<table class="resulttable">').slice(1);
+  for (const c of chunks) {
+    const sim = Number((c.match(/resultsimilarityinfo">\s*([\d.]+)%/) || [])[1] || 0);
+    if (!sim || sim < MIN_SIM) continue;
+    const title = stripTags((c.match(/resulttitle"><strong>([\s\S]{0,300}?)<\/strong>/) || [])[1] || '');
+    const creator = stripTags((c.match(/Creator\(s\):<\/strong>([\s\S]{0,140}?)<br/) || [])[1] || '');
+    const ext = (c.match(/href="(https?:\/\/(?!saucenao\.com)[^"]+)"/) || [])[1];
+    const thumb = (c.match(/data-src2="([^"]+)"/) || c.match(/data-src="([^"]+)"/) || [])[1];
+    list.push({
+      similarity: sim,
+      title: (title || creator || 'SauceNAO 命中').slice(0, 120),
+      source: ['SauceNAO', creator].filter(Boolean).join(' · ').slice(0, 120),
+      url: ext || 'https://saucenao.com/',
+      thumb,
+      index: 'saucenao',
+    });
+    if (list.length >= 8) break;
+  }
+  return list;
+}
+
+/** 配了 key 就走 JSON 接口（更稳、字段更全） */
+async function sauceNaoJson(buf, key) {
   const fd = new FormData();
   fd.append('file', new Blob([buf]), 'image.jpg');
   fd.append('db', '999');
   fd.append('output_type', '2');
   fd.append('api_key', key);
-  const r = await fetchText('https://saucenao.com/search.php', { method: 'POST', body: fd }, T.sauce);
+  const r = await fetchText('https://saucenao.com/search.php', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, T.sauceJson);
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = JSON.parse(r.text);
   if (j.header && j.header.status < 0) throw new Error(j.header.message || 'saucenao error');
@@ -94,70 +144,8 @@ async function sauceNao(buf, key) {
   return list.slice(0, 8);
 }
 
-// ---------------- IQDB ----------------
-async function iqdb(buf) {
-  const fd = new FormData();
-  fd.append('file', new Blob([buf]), 'image.jpg');
-  const r = await fetchText('https://iqdb.org/', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, T.iqdb);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const html = r.text;
-  if (/No relevant matches|no matches found|No image found/i.test(html)) return [];
-  const list = [];
-  for (const b of html.split('<div class="pages">').slice(1)) {
-    const sim = Number((b.match(/class="similarity">(\d+)%/) || [])[1] || 0);
-    if (!sim || sim < 55) continue;
-    const href = (b.match(/<a href="([^"]+)"[^>]*>\s*<img/) || [])[1];
-    const thumb = (b.match(/<img[^>]*src="([^"]+)"/) || [])[1];
-    const alt = decodeEntities((b.match(/<img[^>]*alt="([^"]*)"/) || [])[1] || '');
-    list.push({
-      similarity: sim,
-      title: (alt || 'IQDB 命中').slice(0, 120),
-      source: 'IQDB',
-      url: href ? (href.startsWith('//') ? 'https:' + href : href) : 'https://iqdb.org/',
-      thumb: thumb ? (thumb.startsWith('//') ? 'https:' + thumb : thumb) : undefined,
-      index: 'iqdb',
-    });
-    if (list.length >= 8) break;
-  }
-  return list;
-}
-
-// ---------------- ascii2d ----------------
-function parseAscii2d(html) {
-  const list = [];
-  const chunks = html.split('<div class="row item-box">').slice(1);
-  for (const c of chunks) {
-    const link = c.match(/<a[^>]+class="item-link"[^>]+href="([^"]+)"[^>]*>([^<]*)</);
-    const detail = c.match(/<a[^>]+href="(\/search\/[^"]+)"[^>]*>\s*<img/);
-    const thumb = c.match(/<img[^>]+src="([^"]+)"/);
-    const title = decodeEntities((c.match(/<b>([^<]{2,80})<\/b>/) || [])[1] || '');
-    const author = decodeEntities((c.match(/作者[:：]\s*([^<]{1,60})/) || [])[1] || '');
-    if (!link && !detail) continue;
-    list.push({
-      title: title || author || (link ? link[2] : 'ascii2d 命中'),
-      source: ['ascii2d', link ? decodeEntities(link[2]) : ''].filter(Boolean).join(' · '),
-      url: link ? link[1] : 'https://ascii2d.net' + (detail ? detail[1] : ''),
-      thumb: thumb ? (thumb[1].startsWith('//') ? 'https:' + thumb[1] : thumb[1].startsWith('/') ? 'https://ascii2d.net' + thumb[1] : thumb[1]) : undefined,
-      index: 'ascii2d',
-    });
-    if (list.length >= 8) break;
-  }
-  return list;
-}
-
-async function ascii2d(buf) {
-  const fd = new FormData();
-  fd.append('file', new Blob([buf]), 'image.jpg');
-  const r = await fetchText('https://ascii2d.net/search/file', {
-    method: 'POST',
-    body: fd,
-    headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
-  }, T.ascii2d);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return parseAscii2d(r.text);
-}
-
 // ---------------- 视觉模型 ----------------
+
 const EMPTY_ANSWER = /^(不确定|不確定|不能确定|无法确定|无法判断|不知道|认不出|认不出来|无法识别|未知|无|没有|none|unknown|n\/a|null)$/i;
 
 function tidy(line) {
@@ -199,10 +187,11 @@ function parseVision(raw) {
   work = stripParen(String(work).split(/\s*[\/／|｜]\s*/)[0]);
   character = stripParen(character).split(/\s*[\/／|｜]\s*/)[0];
   if (EMPTY_ANSWER.test(work) || /不确定|认不出/.test(work)) work = '';
-  if (/^(作品名?|标题|出典|原作)$/.test(work)) work = '';   // 模型只抄了个标签回来
+  if (/^(作品名?|标题|出典|原作)$/.test(work)) work = '';
   if (EMPTY_ANSWER.test(character) || /不确定|认不出/.test(character) || character === work) character = '';
-  if (/^(角色名?|角色名称|人物)$/.test(character)) character = '';   // 同上，只抄了标签
+  if (/^(角色名?|角色名称|人物)$/.test(character)) character = '';
   if (look) look = tidy(look.replace(/^(外观|特征|外貌)\s*[:：]\s*/, ''));
+
   if (!work && !character) return null;
   return {
     work,
@@ -295,75 +284,33 @@ exports.handler = async (event) => {
   const qs = event.queryStringParameters || {};
   const mode = qs.mode || 'auto';
 
-  // ---- 调试模式：只看各源通不通、返回什么 ----
   if (qs.debug === '1') {
-    const report = {};
-    const raw = {};
-    await Promise.all([
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const r = await fetchText('https://iqdb.org/', { method: 'POST', body: (() => { const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg'); return fd; })(), headers: { 'User-Agent': UA } }, T.iqdb);
-          report.iqdb = { status: r.status, ms: Date.now() - t0, len: r.text.length, url: r.url };
-          raw.iqdb = r.text.slice(0, 1200);
-        } catch (e) { report.iqdb = { err: e.message, ms: Date.now() - t0 }; }
-      })(),
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg');
-          const r = await fetchText('https://ascii2d.net/search/file', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, T.ascii2d);
-          report.ascii2d = { status: r.status, ms: Date.now() - t0, len: r.text.length, url: r.url };
-          raw.ascii2d = r.text.slice(0, 300);
-        } catch (e) { report.ascii2d = { err: e.message, ms: Date.now() - t0 }; }
-      })(),
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg');
-          fd.append('db', '999');
-          const r = await fetchText('https://saucenao.com/search.php', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, 12000);
-          report.saucenao_nokey = { status: r.status, ms: Date.now() - t0, len: r.text.length, sim: (r.text.match(/similarity.sim/g) || []).length };
-          raw.saucenao = r.text.slice(0, 24000);
-        } catch (e) { report.saucenao_nokey = { err: e.message, ms: Date.now() - t0 }; }
-      })(),
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const r = await fetchText('https://danbooru.donmai.us/posts.json?tags=green_hair+twintails+red_eyes&limit=3', { headers: { 'User-Agent': UA } }, 8000);
-          report.danbooru = { status: r.status, ms: Date.now() - t0, len: r.text.length };
-        } catch (e) { report.danbooru = { err: e.message, ms: Date.now() - t0 }; }
-      })(),
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const fd = new FormData(); fd.append('image', new Blob([buf]), 'image.jpg');
-          const r = await fetchText('https://api.trace.moe/search?anilistInfo', { method: 'POST', body: fd, headers: { 'User-Agent': UA } }, 8000);
-          report.tracemoe = { status: r.status, ms: Date.now() - t0, len: r.text.length };
-        } catch (e) { report.tracemoe = { err: e.message, ms: Date.now() - t0 }; }
-      })(),
-    ]);
-    return out(200, { report, raw });
+    const t0 = Date.now();
+    try {
+      const r = await fetchText('https://saucenao.com/search.php', {
+        method: 'POST',
+        body: (() => { const fd = new FormData(); fd.append('file', new Blob([buf]), 'image.jpg'); fd.append('db', '999'); return fd; })(),
+        headers: { 'User-Agent': UA },
+      }, T.sauceHtml);
+      const parsed = parseSauceHtml(r.text);
+      return out(200, {
+        saucenao: { status: r.status, ms: Date.now() - t0, len: r.text.length, parsed },
+        sims: [...r.text.matchAll(/resultsimilarityinfo">\s*([\d.]+)%/g)].map((m) => Number(m[1])),
+      });
+    } catch (e) {
+      return out(200, { saucenao: { err: e.message, ms: Date.now() - t0 } });
+    }
   }
 
   const result = { matches: [], vision: null, errors: [] };
 
   const jobs = [];
   if (mode !== 'vision') {
+    const key = process.env.SAUCENAO_KEY;
     jobs.push(
-      sauceNao(buf, process.env.SAUCENAO_KEY)
+      (key ? sauceNaoJson(buf, key) : sauceNaoHtml(buf))
         .then((list) => { if (list.length) result.matches = list; })
         .catch((e) => result.errors.push('saucenao: ' + e.message))
-    );
-    jobs.push(
-      iqdb(buf)
-        .then((list) => { if (list.length && !result.matches.length) result.matches = list; })
-        .catch((e) => result.errors.push('iqdb: ' + e.message))
-    );
-    jobs.push(
-      ascii2d(buf)
-        .then((list) => { if (list.length && !result.matches.length) result.matches = list; })
-        .catch((e) => result.errors.push('ascii2d: ' + e.message))
     );
   }
   if (mode !== 'search') {
