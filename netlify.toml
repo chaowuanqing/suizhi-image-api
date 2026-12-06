@@ -16,6 +16,18 @@
   force = true
 
 [[redirects]]
+  from = "/api/translate"
+  to = "/.netlify/functions/translate"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/translate/*"
+  to = "/.netlify/functions/translate"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/"
   to = "/index.html"
   status = 200
