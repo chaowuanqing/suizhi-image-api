@@ -44,3 +44,5 @@ Body: 图片二进制（建议 ≤1MB，页面会自动压到 1600px）
 - 反查没命中会自动用视觉模型（`mode=auto`）；`mode=search` 只反查、`mode=vision` 只用模型
 - 不保存任何图片
 - 免费额度：Vercel Hobby 每月 10 万次函数调用，个人够用
+
+<!-- rebuild 1796533556177 -->
